@@ -5,21 +5,23 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Size
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -29,12 +31,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 data class MediaItem(
@@ -46,6 +52,11 @@ data class MediaItem(
     val folder: String,
     val artistOrExt: String,
     val isVideo: Boolean
+)
+
+data class MediaFolder(
+    val name: String,
+    val items: List<MediaItem>
 )
 
 class MainActivity : ComponentActivity() {
@@ -89,168 +100,170 @@ fun UltimatePlayerApp() {
         if (!hasPermission) launcher.launch(permissions)
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Videos, 1 = Music
+    var openedFolderName by remember { mutableStateOf<String?>(null) }
+    var isSearching by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var selectedFolder by remember { mutableStateOf("All") }
     var showUrlDialog by remember { mutableStateOf(false) }
     var streamUrlInput by remember { mutableStateOf("") }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
-   val videoList by produceState<List<MediaItem>>(initialValue = emptyList(), hasPermission, refreshTrigger) {
-        value = if (hasPermission) loadMedia(context, isVideo = true) else emptyList()
-    }
-    val audioList by produceState<List<MediaItem>>(initialValue = emptyList(), hasPermission, refreshTrigger) {
-        value = if (hasPermission) loadMedia(context, isVideo = false) else emptyList()
-    }
-
-    val activeList = if (selectedTab == 0) videoList else audioList
-    val folders = remember(activeList) {
-        listOf("All") + activeList.map { it.folder }.distinct().sorted()
-    }
-
-    LaunchedEffect(selectedTab) {
-        selectedFolder = "All"
-    }
-
-    val filteredList = remember(activeList, searchQuery, selectedFolder) {
-        activeList.filter { item ->
-            val matchesFolder = selectedFolder == "All" || item.folder == selectedFolder
-            val matchesQuery = searchQuery.isBlank() ||
-                    item.title.contains(searchQuery, ignoreCase = true) ||
-                    item.artistOrExt.contains(searchQuery, ignoreCase = true)
-            matchesFolder && matchesQuery
+    // Back button exits search or returns from folder contents to folder list
+    BackHandler(enabled = isSearching || openedFolderName != null) {
+        when {
+            isSearching -> {
+                isSearching = false
+                searchQuery = ""
+            }
+            openedFolderName != null -> openedFolderName = null
         }
     }
 
-    val darkColors = darkColorScheme(
-        primary = Color(0xFF00F5D4),
-        onPrimary = Color(0xFF00201C),
-        secondary = Color(0xFFFFBE0B),
-        background = Color(0xFF07090E),
-        surface = Color(0xFF101522),
-        onBackground = Color(0xFFF1F5F9),
-        onSurface = Color(0xFFF1F5F9)
+    val videoList by produceState<List<MediaItem>>(initialValue = emptyList(), hasPermission, refreshTrigger) {
+        value = if (hasPermission) withContext(Dispatchers.IO) { loadMedia(context, isVideo = true) } else emptyList()
+    }
+    val audioList by produceState<List<MediaItem>>(initialValue = emptyList(), hasPermission, refreshTrigger) {
+        value = if (hasPermission) withContext(Dispatchers.IO) { loadMedia(context, isVideo = false) } else emptyList()
+    }
+
+    val activeList = if (selectedTab == 0) videoList else audioList
+
+    val folders = remember(activeList) {
+        activeList
+            .groupBy { it.folder }
+            .map { (name, list) -> MediaFolder(name, list) }
+            .sortedBy { it.name.lowercase(Locale.US) }
+    }
+
+    val displayedItems = remember(activeList, openedFolderName, searchQuery, isSearching) {
+        when {
+            isSearching && searchQuery.isNotBlank() -> activeList.filter {
+                it.title.contains(searchQuery, ignoreCase = true) ||
+                    it.folder.contains(searchQuery, ignoreCase = true) ||
+                    it.artistOrExt.contains(searchQuery, ignoreCase = true)
+            }
+            openedFolderName != null -> activeList.filter { it.folder == openedFolderName }
+            else -> emptyList()
+        }
+    }
+
+    val mxDarkScheme = darkColorScheme(
+        primary = Color(0xFF2196F3),
+        onPrimary = Color.White,
+        secondary = Color(0xFF64B5F6),
+        background = Color(0xFF121212),
+        surface = Color(0xFF1C1C1E),
+        onBackground = Color(0xFFF5F5F7),
+        onSurface = Color(0xFFF5F5F7)
     )
 
-    MaterialTheme(colorScheme = darkColors) {
+    MaterialTheme(colorScheme = mxDarkScheme) {
         Scaffold(
-            containerColor = darkColors.background,
+            containerColor = mxDarkScheme.background,
             topBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(darkColors.background)
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                Surface(
+                    color = Color(0xFF18181A),
+                    shadowElevation = 2.dp
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(58.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF172038)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = Color(0xFF00F5D4),
-                                modifier = Modifier.size(26.dp)
+                        if (isSearching) {
+                            IconButton(onClick = {
+                                isSearching = false
+                                searchQuery = ""
+                            }) {
+                                Icon(Icons.Rounded.ArrowBack, contentDescription = "Close Search", tint = Color.White)
+                            }
+                            TextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search files...", color = Color(0xFF8E8E93)) },
+                                singleLine = true,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                ),
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Ultimate Player",
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                "${videoList.size} Videos • ${audioList.size} Tracks",
-                                fontSize = 12.sp,
-                                color = Color(0xFF94A3B8)
-                            )
-                        }
-                        IconButton(onClick = { showUrlDialog = true }) {
-                            Icon(Icons.Rounded.Language, contentDescription = "Stream URL", tint = Color(0xFF00F5D4))
-                        }
-                        IconButton(onClick = { refreshTrigger++ }) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Rescan", tint = Color(0xFF94A3B8))
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search movies, episodes, songs, formats...", fontSize = 14.sp) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color(0xFF8E8E93))
                                 }
                             }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    if (folders.size > 1) {
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(folders) { folder ->
-                                FilterChip(
-                                    selected = selectedFolder == folder,
-                                    onClick = { selectedFolder = folder },
-                                    label = { Text(folder, maxLines = 1) }
+                        } else {
+                            if (openedFolderName != null) {
+                                IconButton(onClick = { openedFolderName = null }) {
+                                    Icon(Icons.Rounded.ArrowBack, contentDescription = "Folders", tint = Color.White)
+                                }
+                            } else {
+                                Spacer(Modifier.width(10.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = openedFolderName ?: if (selectedTab == 0) "Folders" else "Music",
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            IconButton(onClick = { isSearching = true }) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Search", tint = Color(0xFFD1D1D6))
+                            }
+                            IconButton(onClick = { showUrlDialog = true }) {
+                                Icon(Icons.Rounded.Language, contentDescription = "Network Stream", tint = Color(0xFFD1D1D6))
+                            }
+                            IconButton(onClick = { refreshTrigger++ }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color(0xFFD1D1D6))
                             }
                         }
                     }
                 }
             },
             bottomBar = {
-                NavigationBar(containerColor = Color(0xFF0D111A)) {
+                NavigationBar(
+                    containerColor = Color(0xFF18181A),
+                    tonalElevation = 0.dp
+                ) {
                     NavigationBarItem(
                         selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Rounded.Movie, contentDescription = "Videos") },
-                        label = { Text("Videos (${videoList.size})") }
+                        onClick = {
+                            selectedTab = 0
+                            openedFolderName = null
+                        },
+                        icon = { Icon(Icons.Rounded.Folder, contentDescription = "Videos") },
+                        label = { Text("Videos") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color(0xFF2196F3),
+                            selectedTextColor = Color(0xFF2196F3),
+                            indicatorColor = Color(0x222196F3)
+                        )
                     )
                     NavigationBarItem(
                         selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Rounded.MusicNote, contentDescription = "Music") },
-                        label = { Text("Music (${audioList.size})") }
-                    )
-                }
-            },
-            floatingActionButton = {
-                if (selectedTab == 1 && filteredList.isNotEmpty()) {
-                    ExtendedFloatingActionButton(
                         onClick = {
-                            val shuffled = filteredList.shuffled()
-                            launchPlayer(
-                                context = context,
-                                items = shuffled,
-                                startIndex = 0,
-                                audioOnly = true
-                            )
+                            selectedTab = 1
+                            openedFolderName = null
                         },
-                        containerColor = Color(0xFF00F5D4),
-                        contentColor = Color(0xFF00201C)
-                    ) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Shuffle All", fontWeight = FontWeight.Bold)
-                    }
+                        icon = { Icon(Icons.Rounded.MusicNote, contentDescription = "Music") },
+                        label = { Text("Music") },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color(0xFF2196F3),
+                            selectedTextColor = Color(0xFF2196F3),
+                            indicatorColor = Color(0x222196F3)
+                        )
+                    )
                 }
             }
         ) { paddingValues ->
@@ -263,61 +276,88 @@ fun UltimatePlayerApp() {
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            "Storage Permission Needed",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                        Icon(
+                            Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = Color(0xFF2196F3),
+                            modifier = Modifier.size(56.dp)
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("Media Access Required", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            "Grant media access so Ultimate Player can scan your MKV, MP4, FLAC, MP3, and other local files.",
-                            color = Color(0xFF94A3B8)
+                            "Allow storage access so Ultimate Player can browse your local folders.",
+                            color = Color(0xFF9E9E9E),
+                            fontSize = 14.sp
                         )
                         Spacer(Modifier.height(16.dp))
                         Button(onClick = { launcher.launch(permissions) }) {
-                            Text("Grant Access")
+                            Text("Grant Permission")
                         }
                     }
                 }
-            } else if (filteredList.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("No media files found in this view.", color = Color(0xFF94A3B8))
+            } else if (openedFolderName == null && !isSearching) {
+                // MX Player Pro Style Folder List
+                if (folders.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(paddingValues),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No media folders found", color = Color(0xFF8E8E93))
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(paddingValues),
+                        contentPadding = PaddingValues(vertical = 6.dp)
+                    ) {
+                        items(folders, key = { it.name }) { folder ->
+                            MxFolderRow(
+                                folder = folder,
+                                isVideoTab = selectedTab == 0,
+                                onClick = { openedFolderName = folder.name }
+                            )
+                        }
+                    }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(filteredList, key = { "${it.isVideo}_${it.id}" }) { item ->
-                        val savedPos = prefs.getLong("pos_${item.uri}", 0L)
-                        val progress = if (item.durationMs > 0 && savedPos > 2000L) {
-                            (savedPos.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
-
-                        MediaCard(
-                            item = item,
-                            progress = progress,
-                            onClick = {
-                                val index = filteredList.indexOf(item).coerceAtLeast(0)
-                                launchPlayer(
-                                    context = context,
-                                    items = filteredList,
-                                    startIndex = index,
-                                    audioOnly = !item.isVideo
-                                )
-                            }
-                        )
+                // Inside a Folder or Search Results (MX Player Pro Style Media List)
+                if (displayedItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(paddingValues),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No matching files", color = Color(0xFF8E8E93))
                     }
-                    item { Spacer(Modifier.height(72.dp)) }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(paddingValues),
+                        contentPadding = PaddingValues(vertical = 6.dp)
+                    ) {
+                        items(displayedItems, key = { "${it.isVideo}_${it.id}" }) { item ->
+                            val savedPos = prefs.getLong("pos_${item.uri}", 0L)
+                            val progress = if (item.durationMs > 0 && savedPos > 2000L) {
+                                (savedPos.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+
+                            MxMediaRow(
+                                item = item,
+                                progress = progress,
+                                onClick = {
+                                    val index = displayedItems.indexOf(item).coerceAtLeast(0)
+                                    launchPlayer(
+                                        context = context,
+                                        items = displayedItems,
+                                        startIndex = index,
+                                        audioOnly = !item.isVideo
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -325,23 +365,16 @@ fun UltimatePlayerApp() {
         if (showUrlDialog) {
             AlertDialog(
                 onDismissRequest = { showUrlDialog = false },
-                title = { Text("Stream Network URL") },
+                containerColor = Color(0xFF1E1E20),
+                title = { Text("Network Stream", color = Color.White) },
                 text = {
-                    Column {
-                        Text(
-                            "Supports HTTP, HTTPS, M3U8, HLS, DASH, RTSP, and direct media links:",
-                            fontSize = 13.sp,
-                            color = Color(0xFF94A3B8)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = streamUrlInput,
-                            onValueChange = { streamUrlInput = it },
-                            placeholder = { Text("https://example.com/stream.m3u8") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    OutlinedTextField(
+                        value = streamUrlInput,
+                        onValueChange = { streamUrlInput = it },
+                        placeholder = { Text("https://example.com/video.mp4") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -356,12 +389,12 @@ fun UltimatePlayerApp() {
                             context.startActivity(intent)
                         }
                     }) {
-                        Text("Play Stream", color = Color(0xFF00F5D4))
+                        Text("PLAY", color = Color(0xFF2196F3), fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showUrlDialog = false }) {
-                        Text("Cancel")
+                        Text("CANCEL", color = Color(0xFF9E9E9E))
                     }
                 }
             )
@@ -370,75 +403,155 @@ fun UltimatePlayerApp() {
 }
 
 @Composable
-fun MediaCard(item: MediaItem, progress: Float, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF101522),
+fun MxFolderRow(folder: MediaFolder, isVideoTab: Boolean, onClick: () -> Unit) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (item.isVideo) Color(0xFF1B263B) else Color(0xFF231942)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (item.isVideo) Icons.Rounded.VideoFile else Icons.Rounded.AudioFile,
-                        contentDescription = null,
-                        tint = if (item.isVideo) Color(0xFF00F5D4) else Color(0xFFFFBE0B),
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.title,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = Color(0xFF1E293B)
-                        ) {
-                            Text(
-                                text = item.artistOrExt,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF38BDF8),
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "${formatDuration(item.durationMs)} • ${formatSize(item.sizeBytes)} • ${item.folder}",
-                            fontSize = 12.sp,
-                            color = Color(0xFF94A3B8),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+        Icon(
+            imageVector = if (isVideoTab) Icons.Rounded.Folder else Icons.Rounded.LibraryMusic,
+            contentDescription = null,
+            tint = Color(0xFF2196F3),
+            modifier = Modifier.size(44.dp)
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = folder.name,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            val unit = if (isVideoTab) {
+                if (folder.items.size == 1) "video" else "videos"
+            } else {
+                if (folder.items.size == 1) "track" else "tracks"
+            }
+            Text(
+                text = "${folder.items.size}$unit",
+                color = Color(0xFF8E8E93),
+                fontSize = 13.sp
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = Color(0xFF48484A)
+        )
+    }
+}
+
+@Composable
+fun MxMediaRow(item: MediaItem, progress: Float, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val thumbnail by produceState<Bitmap?>(initialValue = null, item.uri) {
+        if (item.isVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.loadThumbnail(item.uri, Size(320, 180), null)
+                } catch (_: Exception) {
+                    null
                 }
             }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Thumbnail Box (16:9 for Video, Square for Audio)
+        Box(
+            modifier = Modifier
+                .width(if (item.isVideo) 116.dp else 54.dp)
+                .height(if (item.isVideo) 66.dp else 54.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF242426)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumbnail != null) {
+                Image(
+                    bitmap = thumbnail!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = if (item.isVideo) Icons.Rounded.Movie else Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color(0xFF636366),
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+
+            if (item.isVideo && item.durationMs > 0L) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = formatDuration(item.durationMs),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             if (progress > 0.01f) {
-                Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
+                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = Color(0xFF00F5D4),
-                    trackColor = Color(0xFF1E293B)
+                        .height(3.dp),
+                    color = Color(0xFF2196F3),
+                    trackColor = Color(0x66000000)
+                )
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                color = Color(0xFFF2F2F7),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = item.artistOrExt,
+                    color = Color(0xFF2196F3),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "  •  ${formatSize(item.sizeBytes)}" +
+                        if (!item.isVideo && item.durationMs > 0L) "  •  ${formatDuration(item.durationMs)}" else "",
+                    color = Color(0xFF8E8E93),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -479,7 +592,8 @@ private fun loadMedia(context: Context, isVideo: Boolean): List<MediaItem> {
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.SIZE,
-            MediaStore.Audio.Media.ARTIST
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.BUCKET_DISPLAY_NAME
         )
     }
 
@@ -490,18 +604,16 @@ private fun loadMedia(context: Context, isVideo: Boolean): List<MediaItem> {
         val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
         val durCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DURATION)
         val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-        val extraCol = if (isVideo) {
-            cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
-        } else {
-            cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
-        }
+        val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+        val artistCol = if (!isVideo) cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST) else -1
 
         while (cursor.moveToNext()) {
             val id = cursor.getLong(idCol)
             val name = cursor.getString(nameCol) ?: "Unknown"
             val duration = cursor.getLong(durCol)
             val size = cursor.getLong(sizeCol)
-            val extra = if (extraCol >= 0) cursor.getString(extraCol) else null
+            val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) else null
+            val artist = if (artistCol >= 0) cursor.getString(artistCol) else null
             val ext = name.substringAfterLast('.', "MEDIA").uppercase(Locale.US)
 
             val contentUri = ContentUris.withAppendedId(collection, id)
@@ -512,8 +624,8 @@ private fun loadMedia(context: Context, isVideo: Boolean): List<MediaItem> {
                     uri = contentUri,
                     durationMs = duration,
                     sizeBytes = size,
-                    folder = if (isVideo) (extra ?: "Internal") else ext,
-                    artistOrExt = if (isVideo) ext else (extra?.takeIf { it != "<unknown>" } ?: ext),
+                    folder = bucket?.takeIf { it.isNotBlank() } ?: "Internal Storage",
+                    artistOrExt = if (isVideo) ext else (artist?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: ext),
                     isVideo = isVideo
                 )
             )
