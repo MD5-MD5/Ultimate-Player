@@ -434,7 +434,7 @@ fun MxFolderRow(folder: MediaFolder, isVideoTab: Boolean, onClick: () -> Unit) {
                 if (folder.items.size == 1) "track" else "tracks"
             }
             Text(
-                text = "${folder.items.size}$unit",
+                text = "${folder.items.size} $unit",
                 color = Color(0xFF8E8E93),
                 fontSize = 13.sp
             )
