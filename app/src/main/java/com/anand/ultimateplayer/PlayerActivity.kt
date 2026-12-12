@@ -9,6 +9,7 @@ import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
@@ -59,6 +60,7 @@ class PlayerActivity : ComponentActivity() {
     private var mediaPlayer: MediaPlayer? = null
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
+    private var currentPfd: ParcelFileDescriptor? = null
 
     private var backgroundPlayEnabled by mutableStateOf(false)
     private var isInPipMode by mutableStateOf(false)
@@ -105,7 +107,7 @@ class PlayerActivity : ComponentActivity() {
                 initialIndex = startIndex,
                 initialAudioOnly = startAudioOnly,
                 mediaPlayer = mediaPlayer!!,
-                libVLC = libVLC!!,
+                openMediaForUri = { uriString -> openLibVlcMedia(uriString) },
                 equalizer = equalizer,
                 bassBoost = bassBoost,
                 isInPip = isInPipMode,
@@ -114,6 +116,29 @@ class PlayerActivity : ComponentActivity() {
                 onEnterPip = { enterPip() },
                 onClose = { finish() }
             )
+        }
+    }
+
+    private fun openLibVlcMedia(uriString: String): Media? {
+        val vlc = libVLC ?: return null
+        val uri = Uri.parse(uriString)
+        return try {
+            currentPfd?.close()
+            currentPfd = null
+            if (uri.scheme == "content") {
+                val pfd = contentResolver.openFileDescriptor(uri, "r")
+                currentPfd = pfd
+                if (pfd != null) {
+                    Media(vlc, pfd.fileDescriptor)
+                } else {
+                    Media(vlc, uri)
+                }
+            } else {
+                Media(vlc, uri)
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Cannot open file: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+            null
         }
     }
 
@@ -154,6 +179,10 @@ class PlayerActivity : ComponentActivity() {
         mediaPlayer?.detachViews()
         mediaPlayer?.release()
         libVLC?.release()
+        try {
+            currentPfd?.close()
+        } catch (_: Exception) {
+        }
     }
 }
 
@@ -164,7 +193,7 @@ fun UltimatePlayerScreen(
     initialIndex: Int,
     initialAudioOnly: Boolean,
     mediaPlayer: MediaPlayer,
-    libVLC: LibVLC,
+    openMediaForUri: (String) -> Media?,
     equalizer: Equalizer?,
     bassBoost: BassBoost?,
     isInPip: Boolean,
@@ -177,6 +206,7 @@ fun UltimatePlayerScreen(
     val prefs = remember { context.getSharedPreferences("ultimate_player_prefs", Context.MODE_PRIVATE) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
+    var surfaceAttached by remember { mutableStateOf(false) }
     var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, uris.lastIndex)) }
     var isAudioOnly by remember { mutableStateOf(initialAudioOnly) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -215,12 +245,13 @@ fun UltimatePlayerScreen(
         }
     }
 
-    LaunchedEffect(currentIndex) {
+    // Wait until VLCVideoLayout is attached before starting playback
+    LaunchedEffect(currentIndex, surfaceAttached) {
+        if (!surfaceAttached) return@LaunchedEffect
         pointA = -1L
         pointB = -1L
-        val media = Media(libVLC, Uri.parse(currentUri)).apply {
-            setHWDecoderEnabled(true, false)
-        }
+        val media = openMediaForUri(currentUri) ?: return@LaunchedEffect
+        media.setHWDecoderEnabled(true, false)
         mediaPlayer.media = media
         media.release()
         mediaPlayer.play()
@@ -229,7 +260,7 @@ fun UltimatePlayerScreen(
 
         val savedPos = prefs.getLong("pos_$currentUri", 0L)
         if (savedPos > 3000L) {
-            delay(350)
+            delay(400)
             mediaPlayer.time = savedPos
         }
         if (isAudioOnly) {
@@ -269,6 +300,8 @@ fun UltimatePlayerScreen(
         }
     }
 
+    val accentBlue = Color(0xFF2196F3)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -278,6 +311,7 @@ fun UltimatePlayerScreen(
             factory = { ctx ->
                 VLCVideoLayout(ctx).also { layout ->
                     mediaPlayer.attachViews(layout, null, true, false)
+                    surfaceAttached = true
                 }
             },
             modifier = Modifier
@@ -292,42 +326,38 @@ fun UltimatePlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xFF0A0F1D), Color(0xFF141E30), Color(0xFF07090E))
-                        )
-                    ),
+                    .background(Color(0xFF121212)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
-                            .size(160.dp)
+                            .size(150.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF1E293B)),
+                            .background(Color(0xFF1E1E20)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            Icons.Rounded.Album,
+                            Icons.Rounded.MusicNote,
                             contentDescription = null,
-                            tint = Color(0xFF00F5D4),
-                            modifier = Modifier.size(96.dp)
+                            tint = accentBlue,
+                            modifier = Modifier.size(80.dp)
                         )
                     }
                     Spacer(Modifier.height(20.dp))
                     Text(
                         text = currentTitle,
                         color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 32.dp)
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Background Audio Mode • ${audioBoostPercent}% Gain",
-                        color = Color(0xFFFFBE0B),
+                        text = "Background Audio • ${audioBoostPercent}% Volume",
+                        color = Color(0xFF9E9E9E),
                         fontSize = 13.sp
                     )
                 }
@@ -408,13 +438,13 @@ fun UltimatePlayerScreen(
                                             } else {
                                                 audioBoostPercent = (audioBoostPercent + 5).coerceAtMost(200)
                                                 mediaPlayer.volume = audioBoostPercent
-                                                gestureHudText = "Audio Boost: $audioBoostPercent%"
+                                                gestureHudText = "Boost: $audioBoostPercent%"
                                             }
                                         } else if (dragAmount.y > 12f) {
                                             if (audioBoostPercent > 100) {
                                                 audioBoostPercent = (audioBoostPercent - 5).coerceAtLeast(100)
                                                 mediaPlayer.volume = audioBoostPercent
-                                                gestureHudText = "Audio Boost: $audioBoostPercent%"
+                                                gestureHudText = "Boost: $audioBoostPercent%"
                                             } else if (curVol > 0) {
                                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, curVol - 1, 0)
                                                 gestureHudText = "Volume: ${((curVol - 1) * 100) / maxVol}%"
@@ -440,15 +470,15 @@ fun UltimatePlayerScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xCC0F172A))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xCC18181A))
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
                 Text(
                     text = gestureHudText!!,
-                    color = Color(0xFF00F5D4),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
@@ -462,9 +492,9 @@ fun UltimatePlayerScreen(
                         .statusBarsPadding()
                         .padding(16.dp)
                         .clip(CircleShape)
-                        .background(Color(0xAA0F172A))
+                        .background(Color(0xAA18181A))
                 ) {
-                    Icon(Icons.Rounded.Lock, contentDescription = "Unlock", tint = Color(0xFFFFBE0B))
+                    Icon(Icons.Rounded.Lock, contentDescription = "Unlock", tint = accentBlue)
                 }
             } else {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -491,7 +521,7 @@ fun UltimatePlayerScreen(
                                 .padding(20.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (kidsCornersTapped.contains(id)) Color(0xFF00F5D4) else Color(0x881E293B)
+                                    if (kidsCornersTapped.contains(id)) accentBlue else Color(0x881E1E20)
                                 )
                         ) {
                             Text("$id", color = Color.White, fontWeight = FontWeight.Bold)
@@ -507,12 +537,12 @@ fun UltimatePlayerScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xB3000000), Color.Transparent, Color(0xCC000000))
+                            listOf(Color(0xBB000000), Color.Transparent, Color(0xCC000000))
                         )
                     )
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(12.dp),
+                    .padding(10.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
@@ -524,16 +554,16 @@ fun UltimatePlayerScreen(
                             text = currentTitle,
                             color = Color.White,
                             fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { showAudioSubDialog = true }) {
-                            Icon(Icons.Rounded.Subtitles, contentDescription = "Audio & Subtitles", tint = Color(0xFF00F5D4))
+                            Icon(Icons.Rounded.Subtitles, contentDescription = "Audio & Subtitles", tint = Color.White)
                         }
                         IconButton(onClick = { showEqDialog = true }) {
-                            Icon(Icons.Rounded.Equalizer, contentDescription = "Equalizer", tint = Color(0xFFFFBE0B))
+                            Icon(Icons.Rounded.Equalizer, contentDescription = "Equalizer", tint = Color.White)
                         }
                         IconButton(onClick = {
                             val activity = context as? ComponentActivity ?: return@IconButton
@@ -560,7 +590,7 @@ fun UltimatePlayerScreen(
                                     playbackSpeed = next
                                     mediaPlayer.rate = next
                                 },
-                                label = { Text("${playbackSpeed}x Speed") }
+                                label = { Text("${playbackSpeed}x", color = Color.White) }
                             )
                         }
                         item {
@@ -569,7 +599,7 @@ fun UltimatePlayerScreen(
                                     isAudioOnly = !isAudioOnly
                                     if (isAudioOnly) onToggleBackgroundPlay(true)
                                 },
-                                label = { Text(if (isAudioOnly) "Video Mode" else "Audio Mode") }
+                                label = { Text(if (isAudioOnly) "Video" else "Audio Only", color = Color.White) }
                             )
                         }
                         item {
@@ -583,7 +613,7 @@ fun UltimatePlayerScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
-                                label = { Text(if (backgroundPlay) "BG Play: ON" else "BG Play: OFF") }
+                                label = { Text(if (backgroundPlay) "BG: ON" else "BG: OFF", color = Color.White) }
                             )
                         }
                         item {
@@ -611,7 +641,8 @@ fun UltimatePlayerScreen(
                                             pointA < 0L -> "A-B Loop"
                                             pointB < 0L -> "Set B"
                                             else -> "Clear A-B"
-                                        }
+                                        },
+                                        color = Color.White
                                     )
                                 }
                             )
@@ -621,7 +652,8 @@ fun UltimatePlayerScreen(
                                 onClick = { showSleepDialog = true },
                                 label = {
                                     Text(
-                                        if (sleepRemainingSec > 0) "Sleep: ${sleepRemainingSec / 60}m" else "Sleep Timer"
+                                        if (sleepRemainingSec > 0) "Sleep: ${sleepRemainingSec / 60}m" else "Sleep",
+                                        color = Color.White
                                     )
                                 }
                             )
@@ -629,7 +661,7 @@ fun UltimatePlayerScreen(
                         item {
                             AssistChip(
                                 onClick = onEnterPip,
-                                label = { Text("PiP") }
+                                label = { Text("PiP", color = Color.White) }
                             )
                         }
                     }
@@ -654,8 +686,8 @@ fun UltimatePlayerScreen(
                                 .weight(1f)
                                 .padding(horizontal = 8.dp),
                             colors = SliderDefaults.colors(
-                                thumbColor = Color(0xFF00F5D4),
-                                activeTrackColor = Color(0xFF00F5D4)
+                                thumbColor = accentBlue,
+                                activeTrackColor = accentBlue
                             )
                         )
                         Text(formatDuration(totalDuration), color = Color.White, fontSize = 12.sp)
@@ -670,7 +702,7 @@ fun UltimatePlayerScreen(
                             Icon(Icons.Rounded.LockOpen, contentDescription = "Lock", tint = Color.White)
                         }
                         IconButton(onClick = { isLocked = true; isKidsLock = true; kidsCornersTapped = emptySet() }) {
-                            Icon(Icons.Rounded.ChildCare, contentDescription = "Kids Lock", tint = Color(0xFFFFBE0B))
+                            Icon(Icons.Rounded.ChildCare, contentDescription = "Kids Lock", tint = Color.White)
                         }
                         IconButton(onClick = {
                             if (currentIndex > 0) currentIndex -= 1 else mediaPlayer.time = 0L
@@ -681,14 +713,14 @@ fun UltimatePlayerScreen(
                             onClick = {
                                 if (mediaPlayer.isPlaying) mediaPlayer.pause() else mediaPlayer.play()
                             },
-                            modifier = Modifier.size(56.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFF00F5D4))
+                            modifier = Modifier.size(54.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = accentBlue)
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = "Play/Pause",
-                                tint = Color(0xFF00201C),
-                                modifier = Modifier.size(34.dp)
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp)
                             )
                         }
                         IconButton(onClick = {
@@ -721,30 +753,31 @@ fun UltimatePlayerScreen(
 
             AlertDialog(
                 onDismissRequest = { showAudioSubDialog = false },
-                title = { Text("Audio Tracks & Subtitles") },
+                containerColor = Color(0xFF1E1E20),
+                title = { Text("Audio & Subtitles", color = Color.White) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Audio Tracks:", fontWeight = FontWeight.Bold, color = Color(0xFF00F5D4))
+                        Text("Audio Tracks:", fontWeight = FontWeight.Bold, color = accentBlue)
                         if (audioTracks.isEmpty()) {
-                            Text("Default Audio Stream", fontSize = 13.sp)
+                            Text("Default Audio Stream", fontSize = 13.sp, color = Color(0xFFD1D1D6))
                         } else {
                             audioTracks.forEach { track ->
                                 TextButton(onClick = {
                                     mediaPlayer.audioTrack = track.id
                                     showAudioSubDialog = false
                                 }) {
-                                    Text(track.name)
+                                    Text(track.name, color = Color.White)
                                 }
                             }
                         }
-                        HorizontalDivider()
-                        Text("Subtitles:", fontWeight = FontWeight.Bold, color = Color(0xFFFFBE0B))
+                        HorizontalDivider(color = Color(0xFF333336))
+                        Text("Subtitles:", fontWeight = FontWeight.Bold, color = accentBlue)
                         spuTracks.forEach { track ->
                             TextButton(onClick = {
                                 mediaPlayer.spuTrack = track.id
                                 showAudioSubDialog = false
                             }) {
-                                Text(track.name)
+                                Text(track.name, color = Color.White)
                             }
                         }
                         Button(
@@ -756,7 +789,7 @@ fun UltimatePlayerScreen(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showAudioSubDialog = false }) { Text("Close") }
+                    TextButton(onClick = { showAudioSubDialog = false }) { Text("Close", color = accentBlue) }
                 }
             )
         }
@@ -764,10 +797,11 @@ fun UltimatePlayerScreen(
         if (showEqDialog) {
             AlertDialog(
                 onDismissRequest = { showEqDialog = false },
-                title = { Text("5-Band Equalizer & Boost") },
+                containerColor = Color(0xFF1E1E20),
+                title = { Text("5-Band Equalizer", color = Color.White) },
                 text = {
                     if (equalizer == null) {
-                        Text("Hardware equalizer unavailable for this stream.")
+                        Text("Hardware equalizer unavailable for this stream.", color = Color(0xFFD1D1D6))
                     } else {
                         val bands = equalizer.numberOfBands.toInt().coerceAtMost(5)
                         val minLevel = equalizer.bandLevelRange[0].toFloat()
@@ -777,7 +811,7 @@ fun UltimatePlayerScreen(
                                 val band = i.toShort()
                                 val freqHz = equalizer.getCenterFreq(band) / 1000
                                 var level by remember { mutableFloatStateOf(equalizer.getBandLevel(band).toFloat()) }
-                                Text("${freqHz} Hz", fontSize = 12.sp)
+                                Text("${freqHz} Hz", fontSize = 12.sp, color = Color(0xFFD1D1D6))
                                 Slider(
                                     value = level,
                                     valueRange = minLevel..maxLevel,
@@ -789,7 +823,7 @@ fun UltimatePlayerScreen(
                             }
                             if (bassBoost != null) {
                                 var bass by remember { mutableFloatStateOf(bassBoost.roundedStrength.toFloat()) }
-                                Text("Bass Boost", fontSize = 12.sp, color = Color(0xFF00F5D4))
+                                Text("Bass Boost", fontSize = 12.sp, color = accentBlue)
                                 Slider(
                                     value = bass,
                                     valueRange = 0f..1000f,
@@ -803,7 +837,7 @@ fun UltimatePlayerScreen(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showEqDialog = false }) { Text("Done") }
+                    TextButton(onClick = { showEqDialog = false }) { Text("Done", color = accentBlue) }
                 }
             )
         }
@@ -811,7 +845,8 @@ fun UltimatePlayerScreen(
         if (showSleepDialog) {
             AlertDialog(
                 onDismissRequest = { showSleepDialog = false },
-                title = { Text("Sleep Timer") },
+                containerColor = Color(0xFF1E1E20),
+                title = { Text("Sleep Timer", color = Color.White) },
                 text = {
                     Column {
                         listOf(0 to "Off", 15 to "15 Minutes", 30 to "30 Minutes", 60 to "60 Minutes").forEach { (mins, label) ->
@@ -822,13 +857,13 @@ fun UltimatePlayerScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(label)
+                                Text(label, color = Color.White)
                             }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showSleepDialog = false }) { Text("Close") }
+                    TextButton(onClick = { showSleepDialog = false }) { Text("Close", color = accentBlue) }
                 }
             )
         }
