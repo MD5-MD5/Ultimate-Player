@@ -48,7 +48,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
-import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import kotlin.math.abs
 
@@ -209,7 +209,7 @@ fun UltimatePlayerScreen(
         ActivityResultContracts.OpenDocument()
     ) { subUri ->
         if (subUri != null) {
-            mediaPlayer.addSlave(Media.Slave.Type.Subtitle, subUri, true)
+            mediaPlayer.addSlave(IMedia.Slave.Type.Subtitle, subUri, true)
             Toast.makeText(context, "External subtitle loaded", Toast.LENGTH_SHORT).show()
         }
     }
