@@ -96,10 +96,10 @@ fun UltimatePlayerApp() {
     var streamUrlInput by remember { mutableStateOf("") }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
-    val videoList by produceState(initialValue = emptyList(), hasPermission, refreshTrigger) {
+   val videoList by produceState<List<MediaItem>>(initialValue = emptyList(), hasPermission, refreshTrigger) {
         value = if (hasPermission) loadMedia(context, isVideo = true) else emptyList()
     }
-    val audioList by produceState(initialValue = emptyList(), hasPermission, refreshTrigger) {
+    val audioList by produceState<List<MediaItem>>(initialValue = emptyList(), hasPermission, refreshTrigger) {
         value = if (hasPermission) loadMedia(context, isVideo = false) else emptyList()
     }
 
